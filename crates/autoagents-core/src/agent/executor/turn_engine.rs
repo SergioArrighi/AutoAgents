@@ -268,9 +268,6 @@ impl TurnEngine {
         let max_turns = normalize_max_turns(max_turns, self.config.max_turns);
         let include_user_prompt =
             should_include_user_prompt(turn_state.memory(), turn_state.stored_user());
-        let messages = self
-            .build_messages(&context, task, turn_state.memory(), include_user_prompt)
-            .await;
         let store_user = should_store_user(turn_state);
         if store_user {
             turn_state.mark_user_stored();
@@ -282,7 +279,6 @@ impl TurnEngine {
         let task = task.clone();
         let hooks = hooks.clone();
         let memory = turn_state.memory.clone();
-        let messages = messages.clone();
 
         let producer = async move {
             let tx_event = context_clone.tx().ok();
@@ -295,6 +291,9 @@ impl TurnEngine {
             )
             .await;
             hooks.on_turn_start(turn_index, &context_clone).await;
+            let messages = engine
+                .build_messages(&context_clone, &task, &memory, include_user_prompt)
+                .await;
 
             let result = match engine.config.stream_mode {
                 StreamMode::Structured => {
@@ -1386,6 +1385,45 @@ mod tests {
                 assert_eq!(output.reasoning_content, "reasoning");
             }
             _ => panic!("expected Complete"),
+        }
+    }
+
+    #[tokio::test]
+    async fn test_turn_start_memory_reaches_first_request() {
+        use crate::tests::MockAgentImpl;
+
+        let llm = Arc::new(ConfigurableLLMProvider {
+            check_messages: |messages| {
+                let contents: Vec<_> = messages.iter().map(|m| m.content.as_str()).collect();
+                assert_eq!(contents, ["desc", "from hook", "prompt"]);
+            },
+            ..Default::default()
+        });
+        let task = Task::new("prompt");
+        let mut hooks = MockAgentImpl::new("test", "test");
+        hooks.turn_start_message = Some(ChatMessage::user().content("from hook").build());
+        let fresh_context = || {
+            context_with_memory(llm.clone())
+                .with_tools(vec![Box::new(LocalTool::new("tool", Value::Null))])
+        };
+
+        for config in [TurnEngineConfig::basic(1), TurnEngineConfig::react(1)] {
+            let engine = TurnEngine::new(config);
+            let context = fresh_context();
+            let mut state = engine.turn_state(&context);
+            engine
+                .run_turn(&hooks, &task, &context, &mut state, 0, 1)
+                .await
+                .unwrap();
+
+            let context = Arc::new(fresh_context());
+            let mut state = engine.turn_state(&context);
+            let mut stream = engine
+                .run_turn_stream(hooks.clone(), &task, context.clone(), &mut state, 0, 1)
+                .await
+                .unwrap();
+            assert!(recalled_messages(&context).await.is_empty());
+            assert!(matches!(stream.next().await, Some(Ok(TurnDelta::Done(_)))));
         }
     }
 
