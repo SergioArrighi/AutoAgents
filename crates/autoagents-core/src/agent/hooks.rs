@@ -26,7 +26,8 @@ pub trait AgentHooks: AgentDeriveT + Send + Sync {
     }
     /// Called when the Agent Execution is Completed
     async fn on_run_complete(&self, _task: &Task, _result: &Self::Output, _ctx: &Context) {}
-    /// Called when an executor turn is started, useful for multi-turn Executors like ReAct
+    /// Called at the start of a turn. In `TurnEngine` this runs before memory
+    /// recall and message assembly for both ordinary and streamed requests.
     async fn on_turn_start(&self, _turn_index: usize, _ctx: &Context) {}
     /// Called when an executor turn is completed, useful for multi-turn Executors like ReAct
     async fn on_turn_complete(&self, _turn_index: usize, _ctx: &Context) {}

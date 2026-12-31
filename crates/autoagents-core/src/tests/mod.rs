@@ -79,6 +79,7 @@ pub(crate) struct MockAgentImpl {
     pub(crate) name: String,
     pub(crate) description: String,
     pub(crate) should_fail: bool,
+    pub(crate) turn_start_message: Option<ChatMessage>,
 }
 
 impl MockAgentImpl {
@@ -87,6 +88,7 @@ impl MockAgentImpl {
             name: name.to_string(),
             description: description.to_string(),
             should_fail: false,
+            turn_start_message: None,
         }
     }
 
@@ -143,7 +145,15 @@ impl AgentExecutor for MockAgentImpl {
     }
 }
 
-impl AgentHooks for MockAgentImpl {}
+#[async_trait]
+impl AgentHooks for MockAgentImpl {
+    async fn on_turn_start(&self, _turn_index: usize, ctx: &Context) {
+        if let Some(message) = &self.turn_start_message {
+            let memory = ctx.memory().expect("turn start message requires memory");
+            memory.lock().await.remember(message).await.unwrap();
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct StaticChatResponse {
@@ -183,6 +193,7 @@ impl ChatResponse for StaticChatResponse {
 
 #[derive(Debug, Clone)]
 pub(crate) struct ConfigurableLLMProvider {
+    pub(crate) check_messages: fn(&[ChatMessage]),
     pub(crate) chat_response: StaticChatResponse,
     pub(crate) stream_chunks: Vec<StreamChunk>,
     pub(crate) structured_stream: Vec<StreamResponse>,
@@ -194,6 +205,7 @@ pub(crate) struct ConfigurableLLMProvider {
 impl Default for ConfigurableLLMProvider {
     fn default() -> Self {
         Self {
+            check_messages: |_| {},
             chat_response: StaticChatResponse {
                 text: Some("Mock response".to_string()),
                 tool_calls: None,
@@ -215,38 +227,42 @@ impl Default for ConfigurableLLMProvider {
 impl ChatProvider for ConfigurableLLMProvider {
     async fn chat(
         &self,
-        _messages: &[ChatMessage],
+        messages: &[ChatMessage],
         _json_schema: Option<StructuredOutputFormat>,
     ) -> Result<Box<dyn ChatResponse>, LLMError> {
+        (self.check_messages)(messages);
         Ok(Box::new(self.chat_response.clone()))
     }
 
     async fn chat_with_tools(
         &self,
-        _messages: &[ChatMessage],
+        messages: &[ChatMessage],
         _tools: Option<&[Tool]>,
         _json_schema: Option<StructuredOutputFormat>,
     ) -> Result<Box<dyn ChatResponse>, LLMError> {
+        (self.check_messages)(messages);
         Ok(Box::new(self.chat_response.clone()))
     }
 
     async fn chat_stream_struct(
         &self,
-        _messages: &[ChatMessage],
+        messages: &[ChatMessage],
         _tools: Option<&[Tool]>,
         _json_schema: Option<StructuredOutputFormat>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamResponse, LLMError>> + Send>>, LLMError>
     {
+        (self.check_messages)(messages);
         let stream = stream::iter(self.structured_stream.clone().into_iter().map(Ok));
         Ok(Box::pin(stream))
     }
 
     async fn chat_stream_with_tools(
         &self,
-        _messages: &[ChatMessage],
+        messages: &[ChatMessage],
         _tools: Option<&[Tool]>,
         _json_schema: Option<StructuredOutputFormat>,
     ) -> Result<Pin<Box<dyn Stream<Item = Result<StreamChunk, LLMError>> + Send>>, LLMError> {
+        (self.check_messages)(messages);
         let stream = stream::iter(self.stream_chunks.clone().into_iter().map(Ok));
         Ok(Box::pin(stream))
     }
